@@ -1,4 +1,6 @@
 .DS_Store
 push.sh
 push.command
+push.log
 *.bak
+v3-*.html
