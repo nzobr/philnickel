@@ -66,6 +66,17 @@
   <div class="fg cbo"><label>买家 Buyer</label>
     <input type="text" id="fBu" placeholder="输入/选择 type to search" autocomplete="off">
     <div class="acl" id="fBuList"></div></div>
+  <div class="fg"><label>粒度 Granularity</label>
+    <div style="display:flex;gap:5px">
+      <button class="pill sm on" data-f="gran" data-v="m">月 M</button>
+      <button class="pill sm" data-f="gran" data-v="q">季 Q</button>
+      <button class="pill sm" data-f="gran" data-v="y">年 Y</button>
+    </div></div>
+  <div class="fg"><label>主体 Entity</label>
+    <div style="display:flex;gap:5px">
+      <button class="pill sm on" data-f="grp" data-v="0">法人 Legal</button>
+      <button class="pill sm" data-f="grp" data-v="1">集团 Group</button>
+    </div></div>
   <div class="fgr">
     <span id="filtCount"></span>
     <button class="pill sm" id="reset">重置 Reset</button>
@@ -77,7 +88,7 @@
 
 <!-- ============ OVERVIEW ============ -->
 <div class="tabpanel on" data-panel="overview">
-  <div id="topAlert"></div>
+  <div id="topNote"></div>
   <div class="grid g4" id="kpis"></div>
   <div class="grid g23 blk" style="margin-top:16px">
     <div class="card"><h3>Monthly volume &amp; realized price</h3>
@@ -160,13 +171,26 @@
 
 <!-- ============ FLOWS ============ -->
 <div class="tabpanel" data-panel="flows">
-  <div class="sh"><div><h2>Trade Flows</h2><div class="zh">贸易流向明细 · 月度 × 目的地</div></div>
+  <div class="sh"><div><h2>Trade Flows</h2><div class="zh">贸易流向明细 · 时间 × 目的地</div></div>
     <div class="rt"><button class="pill sm on" data-f="fmet" data-v="t">Volume</button>
       <button class="pill sm" data-f="fmet" data-v="usd">Value</button>
       <button class="pill sm" data-f="fmet" data-v="px">Unit price</button>
       <button class="dl" data-dl="flows">↓ CSV</button></div></div>
   <div class="card"><div class="tw" style="max-height:none"><table id="tblFlows"></table></div></div>
   <div style="font-size:11px;color:var(--mut);margin-top:9px" id="flowsFoot"></div>
+
+  <div class="sh" style="margin-top:26px">
+    <div><h2>Miner × Destination</h2><div class="zh">矿商 × 目的地 · 谁把矿卖去哪里</div></div>
+    <div class="rt"><span id="pvCount"></span><button class="dl" data-dl="pivot">↓ CSV</button></div></div>
+  <div class="pvbar">
+    <div class="pvsel">
+      <button class="step" id="pvPrev" title="earlier period">◀</button>
+      <select id="pvPeriod"></select>
+      <button class="step" id="pvNext" title="later period">▶</button>
+    </div>
+    <span id="pvTotal"></span>
+    <span class="hint">点击表头排序 · click a header to sort · click a row to open the miner</span></div>
+  <div class="card"><div class="tw" style="max-height:none"><table id="tblPivot" class="pv"></table></div></div>
 </div>
 
 <!-- ============ GRADE ============ -->
@@ -261,10 +285,11 @@
 
 <footer>
   <b style="color:var(--ink2)">SMM Philippine Nickel Ore Trade Intelligence Platform</b> · built <span id="bdate"></span> ·
-  source: Tendata philippines customs detail, HS 2604, <span id="bspan"></span>.<br>
-  Volumes are customs-declared wet metric tonnes and subject to revision. Internal analytical tool: reconcile against
-  MGB/DENR production and SMM shipment tracking before external publication.
-  <span style="color:var(--mut)">本平台数据来源于海关申报明细（湿吨），对外发布前须与菲律宾 MGB/DENR 产量及 SMM 发运跟踪数据交叉核对。</span>
+  source: Tendata philippines customs detail, HS 2604, <span id="bspan"></span>.
+  <div class="fnotes" id="footNotes"></div>
+  <div style="margin-top:10px">Internal analytical tool: reconcile against MGB/DENR production and SMM shipment
+  tracking before external publication.
+  <span style="color:var(--mut)">内部分析工具，对外发布前须与菲律宾 MGB/DENR 产量及 SMM 发运跟踪数据交叉核对。</span></div>
 </footer>
 </div>
 <div class="tip" id="tip"></div>

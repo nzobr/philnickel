@@ -16,9 +16,15 @@ const pct = v => (100*v).toFixed(v>=0.1?0:1)+'%';
 /* a coverage figure of 99.6% must not round to "100%" -- that is the opposite of the point */
 const pctc = v => { const x=100*v; return (x>99.5&&x<100?x.toFixed(1):x.toFixed(x>=10?0:1))+'%'; };
 const pn = i => P.pname[PRT[i]] || PRT[i];
+/* Entity names resolve through the group overlay when 群组 mode is on. Entities with no
+   confirmed parent fall back to their own legal name, so nothing is silently lumped together. */
+const eName = i => (S.grp && P.expg && P.expg[i]) ? P.expg[i] : EXP[i];
+const iName = i => (S.grp && P.impg && P.impg[i]) ? P.impg[i] : IMP[i];
+const eGroupOf = i => (P.expg && P.expg[i]) || null;
+const iGroupOf = i => (P.impg && P.impg[i]) || null;
 
 /* ---------- state ---------- */
-const S={ m0:0, m1:0, p:'all', band:'all', co:'all', bu:'all',
+const S={ grp:0, gran:'m', pvp:'all', m0:0, m1:0, p:'all', band:'all', co:'all', bu:'all',
   structDim:'p', structMode:'pct', cmpMode:'yoy', cmpDim:'p',
   mapmode:'vol', arcs:1, fmet:'t', view:{k:1,tx:0,ty:0}, muted:{}, shsel:null, shq:'', shsort:'t' };
 
@@ -31,8 +37,8 @@ function facts(opt={}){
   for(const r of P.facts){
     if(r[0]<m0||r[0]>m1) continue;
     if(!skipP   && S.p!=='all'    && PRT[r[1]]!==S.p) continue;
-    if(!skipCo  && S.co!=='all'   && EXP[r[2]]!==S.co) continue;
-    if(!skipBu  && S.bu!=='all'   && IMP[r[3]]!==S.bu) continue;
+    if(!skipCo  && S.co!=='all'   && eName(r[2])!==S.co) continue;
+    if(!skipBu  && S.bu!=='all'   && iName(r[3])!==S.bu) continue;
     if(!skipBand&& S.band!=='all' && String(r[6])!==S.band) continue;
     out.push(r);
   }
@@ -60,6 +66,87 @@ function seriesBy(rows, idx, labFn){
     base.get(k)[r[0]-S.m0]+=r[4];
   }
   return base;
+}
+
+/* ---------- time granularity: month / quarter / year ----------
+   One switch drives the overview combo, the structure stack, the destination-share
+   stack and the flows matrix, so every time series on the platform is cut the same
+   way. Quarterly matters here because the wet season straddles the turn of the year:
+   a monthly series is noise and a yearly one hides the season entirely. */
+const Q_OF = m => Math.floor((m-1)/3)+1;
+function bucketOf(i){
+  const ym=YMS[i];
+  if(S.gran==='y') return ym.slice(0,4);
+  if(S.gran==='q') return ym.slice(0,4)+' Q'+Q_OF(+ym.slice(5,7));
+  return ym;
+}
+function buckets(){
+  const out=[], seen=new Set();
+  for(let i=S.m0;i<=S.m1;i++){ const b=bucketOf(i); if(!seen.has(b)){ seen.add(b); out.push(b); } }
+  return out;
+}
+/* a quarter or year that contains the partial last month is itself partial */
+const bucketPartial = b => !!M.last_partial && bucketOf(YMS.indexOf(LASTYM))===b;
+/* a bucket the window cuts through -- part-filled by the filter, not by missing data.
+   Without this flag a Q1-to-Feb window reads as a collapse in Q1. */
+function bucketClipped(b){
+  if(S.gran==='m') return false;
+  let have=0, total=0;
+  for(let i=0;i<YMS.length;i++) if(bucketOf(i)===b){ total++; if(i>=S.m0&&i<=S.m1) have++; }
+  return have<total;
+}
+const bucketFlag = b => bucketPartial(b) ? ' <span class="pflag">partial</span>'
+                     : bucketClipped(b)  ? ' <span class="pflag clip">part-window</span>' : '';
+function seriesByB(rows, idx, labFn){
+  const bs=buckets(), bi=new Map(bs.map((b,i)=>[b,i])), base=new Map();
+  for(const r of rows){
+    const k=labFn(r[idx]); if(!base.has(k)) base.set(k,new Array(bs.length).fill(0));
+    base.get(k)[bi.get(bucketOf(r[0]))]+=r[4];
+  }
+  return base;
+}
+
+/* ---------- sortable tables ----------
+   The sort runs over the whole row set and only then slices to the display limit, so
+   "top 25 by price" is the real top 25 and not the top 25 of the volume leaders --
+   which is what a DOM-level sorter on a truncated table would silently give you. */
+const SORT={};
+function tbl(id, cols, rows, opt={}){
+  const el=document.getElementById(id); if(!el) return [];
+  const st=SORT[id]||(SORT[id]={k:opt.sort||null, dir:opt.dir||-1});
+  let r=rows.slice();
+  const col = st.k ? cols.find(c=>c.k===st.k) : null;
+  if(col){
+    /* sv lets a column separate "unknown" from "zero". An unpriced cargo is not the
+       cheapest cargo, so n/a sinks to the bottom whichever way the column is sorted. */
+    const gv = col.sv || (d=>d[col.k]);
+    r.sort((x,y)=>{
+      const av=gv(x), bv=gv(y);
+      if(av==null && bv==null) return 0;
+      if(av==null) return 1;
+      if(bv==null) return -1;
+      if(typeof av==='number' && typeof bv==='number') return (av-bv)*st.dir;
+      return String(av).localeCompare(String(bv))*st.dir;
+    });
+  }
+  const shown = opt.limit ? r.slice(0,opt.limit) : r;
+  el.innerHTML =
+    '<thead><tr>' + (opt.rank?'<th class="nos">#</th>':'')
+    + cols.map(c=>`<th class="${c.num?'num ':''}sk${st.k===c.k?(st.dir<0?' sd':' sa'):''}"`
+        + ` data-sk="${c.k}"${c.t?` title="${c.t}"`:''}>${c.h}</th>`).join('')
+    + '</tr></thead><tbody>'
+    + shown.map((d,i)=>`<tr${opt.rowAttr?opt.rowAttr(d):''}>`
+        + (opt.rank?`<td class="nos">${i+1}</td>`:'')
+        + cols.map(c=>`<td class="${c.num?'num':''}${c.cls?' '+c.cls:''}">${c.f(d,i,shown)}</td>`).join('')
+        + '</tr>').join('')
+    + '</tbody>';
+  el.querySelectorAll('[data-sk]').forEach(n=>n.addEventListener('click',()=>{
+    const k=n.dataset.sk;
+    if(st.k===k) st.dir*=-1; else { st.k=k; st.dir=-1; }
+    tbl(id, cols, rows, opt);
+  }));
+  if(opt.after) opt.after(el);
+  return shown;
 }
 
 /* ---------- partial-period helper ---------- */
@@ -93,6 +180,24 @@ function renderHead(){
     `<span class="warn">tonnage is an index, not physical supply</span> <span class="sep">·</span>`+
     `built ${M.built}`;
   document.getElementById('bdate').textContent=M.built;
+  const yrT2={}; for(const r of P.facts){ const y=+YMS[r[0]].slice(0,4); yrT2[y]=(yrT2[y]||0)+r[4]; }
+  const cy2=YEARS[YEARS.length-1], li=+LASTYM.slice(5,7);
+  document.getElementById('footNotes').innerHTML=[
+    `<div class="w"><b>Tonnage is an index, not physical supply.</b> ${cy2} annualises to ~${fmtMt((yrT2[cy2]||0)/li*12)} Mt
+      against MGB/DENR production of ~${M.mgb_ref} Mwmt/yr. Shares, rankings, concentration and price direction hold;
+      absolute volume does not. 申报吨位系统性高于实物产能。`,
+    `<b>Cleaning.</b> ${M.dup_rows} exact duplicate records removed (${fmtMt(M.dup_t)} Mt), applied across 2020–${cy2};
+      ${M.noqty_rows} value-only rows dropped; ${M.px_bad_rows} unit-error values excluded from price only
+      (raw $${M.px_wavg_raw}/t → $${M.px_wavg_clean}/t). A further ${fmtMt(M.near_t)} Mt of near-duplicates was retained.`,
+    `<b>Entities.</b> Name variants consolidated: buyers ${M.imp_var_before}→${M.imp_var_after},
+      miners ${M.exp_var_before}→${M.exp_var_after}. Group view maps only confirmed parents
+      (${M.grp_n_miner} miner groups, ${M.grp_n_buyer} buyer groups, ${pct(M.grp_miner_share)} of tonnage);
+      everything else stays at legal-entity level rather than being guessed at.`,
+    `<b>Coverage.</b> Ni grade is declared on ${pctc(M.grade_share)} of tonnage by ${M.grade_miners} miners, so it
+      describes the cargoes that declare, not the national mix. Loading ports are omitted: the field is empty for
+      2021–2024. ${M.incoterm[0][1]}/${M.rows_used} cargoes are FOB, the rest mixed terms.`,
+  ].map(s=>`<div${s.startsWith('<div')?'':''}>${s.replace(/^<div class="w">/,'')}</div>`)
+   .map((s,i)=>i===0?s.replace('<div>','<div class="w">'):s).join('');
   document.getElementById('bspan').textContent=YMS[0]+' to '+LASTYM;
 }
 
@@ -125,35 +230,29 @@ function renderOverview(){
   document.getElementById('kpis').innerHTML=cards.map(c=>
     `<div class="kpi"><div class="k">${c.k}</div><div class="v">${c.v}</div><div class="d">${c.d}</div></div>`).join('');
 
-  // top alert
-  const fy=yrT[cy]||0, impliedFY = fy/lastIdx*12;
-  document.getElementById('topAlert').innerHTML=
-   `<div class="alert"><div class="ah">口径警告：绝对吨位高于菲律宾实物供应能力 · Absolute tonnage exceeds physical supply</div>
-    本平台为海关镜像数据。剔除完全重复记录后，${cy} 年 1–${lastIdx} 月仍录得 <b>${fmtMt(ytdC)} Mt</b>，年化约 <b>${fmtMt(impliedFY)} Mt</b>；
-    而菲律宾 MGB/DENR 口径全国镍矿产量近年仅约 <b>${M.mgb_ref} Mwmt/年</b>。
-    因此：<b>结构性指标（目的地占比、企业排名、集中度、均价走势）可用；绝对吨位应视为"指数"而非实物量。</b>
-    <div style="margin-top:9px;color:var(--mut2);font-size:12px;line-height:1.7">Customs mirror data. Even after removing exact duplicate records,
-    the ${cy} run-rate annualises to roughly ${fmtMt(impliedFY)} Mt against MGB/DENR national production of about ${M.mgb_ref} Mwmt/yr.
-    Treat shares, rankings, concentration and price trends as reliable; treat absolute tonnage as an index, not a physical volume.
-    The same caution applies to year-on-year growth, which partly measures mirror-data coverage rather than mine output.</div>
-    <div class="arow">
-      <div><b>${M.dup_rows}</b>完全重复记录已剔除（${fmtMt(M.dup_t)} Mt，全区间统一处理）<br>Exact duplicates removed, consistently across 2020–${cy}</div>
-      <div><b>${fmtMt(M.near_t)} Mt</b>疑似近重复，<u>未</u>剔除——旺季连续发船属正常<br>Near-duplicates retained as a sensitivity band only</div>
-      <div><b>${M.noqty_rows}</b>行有金额无吨位，已剔除（$${(M.noqty_usd/1e6).toFixed(0)}m）<br>Value-only rows dropped so they cannot distort $/t</div>
-      <div><b>${M.px_bad_rows}</b>条申报单价离谱（$${(M.px_bad_usd/1e6).toFixed(0)}m，占申报总值 ${pct(M.px_bad_usd/(M.px_bad_usd+sum(P.facts).usd))}）——保留吨位、剔除金额<br>
-        Unit-error values excluded from price: raw average $${M.px_wavg_raw}/t → corrected <b>$${M.px_wavg_clean}/t</b></div>
-    </div></div>`;
+  // one-line notice; the full caveats sit in the footer
+  const fy = yrT[cy] || 0, impliedFY = fy / lastIdx * 12;
+  document.getElementById('topNote').innerHTML =
+    `<div class="tnote"><b>口径 Basis.</b> 申报吨位系统性高于菲律宾实物产能（${cy} 年化约 ${fmtMt(impliedFY)} Mt vs MGB/DENR 约 ${M.mgb_ref} Mwmt/年）。
+     结构、排名、集中度与价格方向可用；绝对吨位视为指数。
+     <span style="color:var(--mut)">Declared tonnage runs above physical supply — treat shares and rankings as reliable, absolute tonnage as an index.</span>
+     <a data-goto="method">方法论 Methodology →</a></div>`;
+  const gt = document.getElementById('topNote').querySelector('[data-goto]');
+  if (gt) gt.addEventListener('click', () => go('method'));
 
-  // monthly combo
-  const mt=new Array(ms.length).fill(0), mu=new Array(ms.length).fill(0), mp=new Array(ms.length).fill(0);
-  for(const r of rows){ mt[r[0]-S.m0]+=r[4]; mu[r[0]-S.m0]+=r[5]; mp[r[0]-S.m0]+=r[9]; }
+  // volume + realized price, cut at the selected granularity
+  const bs=buckets(), bix=new Map(bs.map((b,i)=>[b,i]));
+  const mt=new Array(bs.length).fill(0), mu=new Array(bs.length).fill(0), mp=new Array(bs.length).fill(0);
+  for(const r of rows){ const i=bix.get(bucketOf(r[0])); mt[i]+=r[4]; mu[i]+=r[5]; mp[i]+=r[9]; }
   const bars=mt.map(v=>v/1e6), line=mt.map((v,i)=>mp[i]>0?mu[i]/mp[i]:0);
   const el=document.getElementById('chMonthly');
-  el.innerHTML=combo(ms,bars,line,{w:660,h:260,bl:'Volume',ll:'Realized'});
+  el.innerHTML=combo(bs,bars,line,{w:660,h:260,bl:'Volume',ll:'Realized'});
   bindTip(el);
   document.getElementById('lgMonthly').innerHTML=
     `<span><i style="background:${PAL[0]}"></i>出口量 Volume (Mt)</span><span><i style="background:${PAL[1]}"></i>实现单价 USD/t</span>`
-    + (M.last_partial?`<span style="color:var(--gld)">▲ ${LASTYM} partial</span>`:'');
+    + `<span style="color:var(--mut3)">${ {m:'月度 monthly',q:'季度 quarterly',y:'年度 yearly'}[S.gran] }</span>`
+    + (M.last_partial?`<span style="color:var(--gld)">▲ ${LASTYM} partial</span>`:'')
+    + (S.gran!=='m'&&bs.some(bucketClipped)?`<span style="color:var(--gld)">▲ end bucket cut by the window</span>`:'');
 
   renderStruct();
 
@@ -162,7 +261,7 @@ function renderOverview(){
   document.getElementById('trendnote').innerHTML=
    `<b>节奏 Rhythm.</b> 菲律宾镍矿出口有极强的旱雨季节奏：苏里高雨季约 11 月至次年 2–3 月，
     装船量通常回落至旺季的三分之一以下；4–10 月为发运高峰。
-    当前区间峰值出现在 <b>${ms[pk]}</b>（${fmtMt(mt[pk])} Mt）。
+    当前区间峰值出现在 <b>${bs[pk]}</b>（${fmtMt(mt[pk])} Mt）。
     <span style="color:var(--mut)">Philippine nickel ore shipments are weather-gated: the Surigao wet season (roughly Nov–Mar) cuts
     loadings to well under a third of peak, and Apr–Oct carries the year. Any month-on-month read that ignores this is noise.</span>`;
 
@@ -175,29 +274,32 @@ function renderOverview(){
     const iso=PRT.find(p=>pn(PRT.indexOf(p))===n.dataset.click);
     S.p = S.p===iso?'all':iso; syncControls(); renderAll();
   }));
-  const se=byDim(facts({skipCo:true}),2,i=>EXP[i]).slice(0,20);
-  const tt=se.reduce((s,d)=>s+d.t,0)||1;
-  document.getElementById('tblSell').innerHTML=
-   `<thead><tr><th>#</th><th>矿商 Miner</th><th class="num">吨位 Volume</th><th class="num">份额</th><th class="num">均价 $/t</th><th class="num">船次</th></tr></thead><tbody>`
-   + se.map((d,i)=>`<tr style="cursor:pointer" data-m="${esc(d.k)}"><td>${i+1}</td><td class="nm">${esc(d.k)}</td>`
-     +`<td class="num">${fmtMt(d.t)} Mt<span class="bar" style="width:${(100*d.t/se[0].t).toFixed(0)}%"></span></td>`
-     +`<td class="num">${pct(d.t/tt)}</td><td class="num">$${d.px.toFixed(1)}</td><td class="num">${d.n}</td></tr>`).join('')
-   + `</tbody>`;
-  document.getElementById('tblSell').querySelectorAll('[data-m]').forEach(n=>
-    n.addEventListener('click',()=>openMiner(n.dataset.m)));
+  const se=byDim(facts({skipCo:true}),2,i=>eName(i));
+  const tt=se.reduce((s,d)=>s+d.t,0)||1, mxs=se.length?se[0].t:1;
+  se.forEach(d=>d.sh=d.t/tt);
+  tbl('tblSell',[
+    {h:'矿商 Miner',k:'k',cls:'nm',f:d=>esc(d.k)},
+    {h:'吨位 Volume',k:'t',num:1,f:d=>`${fmtMt(d.t)} Mt<span class="bar" style="width:${(100*d.t/mxs).toFixed(0)}%"></span>`},
+    {h:'份额',k:'sh',num:1,f:d=>pct(d.sh)},
+    {h:'均价 $/t',k:'px',num:1,t:'priced tonnage only',sv:d=>d.px>0?d.px:null,f:d=>d.px>0?'$'+d.px.toFixed(1):'<span style="color:var(--mut3)">n/a</span>'},
+    {h:'船次',k:'n',num:1,f:d=>d.n},
+  ], se, {rank:1, sort:'t', limit:20,
+    rowAttr:d=>` style="cursor:pointer" data-m="${esc(d.k)}"`,
+    after:el=>el.querySelectorAll('[data-m]').forEach(n=>
+      n.addEventListener('click',()=>openMiner(n.dataset.m)))});
 }
 
 function renderStruct(){
-  const ms=monthsIn();
+  const bs=buckets();
   const dim=S.structDim, idx = dim==='p'?1:dim==='co'?2:3;
-  const lab = dim==='p'? (i=>pn(i)) : dim==='co'? (i=>EXP[i]) : (i=>IMP[i]);
+  const lab = dim==='p'? (i=>pn(i)) : dim==='co'? (i=>eName(i)) : (i=>iName(i));
   const rows=facts({skipP:dim==='p', skipCo:dim==='co', skipBu:dim==='bu'});
   const tot=byDim(rows,idx,lab);
   const top=tot.slice(0,7).map(d=>d.k), keep=new Set(top);
-  const map=seriesBy(rows,idx,i=>{ const k=lab(i); return keep.has(k)?k:'其他 Other'; });
+  const map=seriesByB(rows,idx,i=>{ const k=lab(i); return keep.has(k)?k:'其他 Other'; });
   const series=[...top,'其他 Other'].filter(k=>map.has(k)).map((k,i)=>({k,v:map.get(k),c:PAL[i%PAL.length],off:!!S.muted[k]}));
   const el=document.getElementById('chStruct');
-  el.innerHTML=stack(ms,series,{w:560,h:260,p100:S.structMode==='pct'});
+  el.innerHTML=stack(bs,series,{w:560,h:260,p100:S.structMode==='pct'});
   bindTip(el);
   document.getElementById('lgStruct').innerHTML=series.map(s=>
     `<span class="${s.off?'off':''}" data-mute="${esc(s.k)}"><i style="background:${s.c}"></i>${esc(s.k.length>20?s.k.slice(0,19)+'…':s.k)}</span>`).join('');
@@ -221,7 +323,7 @@ function renderChange(){
   const {a,b,la,lb}=windows();
   const sa=new Set(a), sb=new Set(b);
   const dim=S.cmpDim, idx=dim==='p'?1:dim==='co'?2:3;
-  const lab=dim==='p'?(i=>pn(i)):dim==='co'?(i=>EXP[i]):(i=>IMP[i]);
+  const lab=dim==='p'?(i=>pn(i)):dim==='co'?(i=>eName(i)):(i=>iName(i));
   const A=new Map(), B=new Map();
   let ta=0,tb=0;
   for(const r of P.facts){
@@ -336,13 +438,13 @@ function drawMap(){
     `<span class="cov">${agg.length} destination${agg.length===1?'':'s'} recorded</span>`;
 
   // destination share over time
-  const ms=monthsIn();
+  const bs=buckets();
   const top=agg.slice(0,5).map(d=>d.k), keep=new Set(top);
-  const map=seriesBy(facts({skipP:true}),1,i=>keep.has(PRT[i])?pn(i):'其他 Other');
+  const map=seriesByB(facts({skipP:true}),1,i=>keep.has(PRT[i])?pn(i):'其他 Other');
   const series=[...top.map(k=>pn(PRT.indexOf(k))),'其他 Other'].filter(k=>map.has(k))
     .map((k,i)=>({k,v:map.get(k),c:PAL[i%PAL.length],off:!!S.muted['d'+k]}));
   const dt=document.getElementById('chDestTime');
-  dt.innerHTML=stack(ms,series,{w:1180,h:260,p100:true});
+  dt.innerHTML=stack(bs,series,{w:1180,h:260,p100:true});
   bindTip(dt);
   document.getElementById('lgDestTime').innerHTML=series.map(s=>
     `<span class="${s.off?'off':''}" data-mute2="${esc(s.k)}"><i style="background:${s.c}"></i>${esc(s.k)}</span>`).join('');
@@ -358,10 +460,10 @@ function drawMap(){
 
 /* ===================== FLOWS ===================== */
 function renderFlows(){
-  const ms=monthsIn(), rows=facts({skipP:true});
+  const ms=buckets(), rows=facts({skipP:true});
   const dests=byDim(rows,1,i=>pn(i)).slice(0,6).map(d=>d.k);
   const cell={};
-  for(const r of rows){ const k=pn(r[1]), kk=keep(k); const key=YMS[r[0]]+'|'+kk;
+  for(const r of rows){ const k=pn(r[1]), kk=keep(k); const key=bucketOf(r[0])+'|'+kk;
     const c=cell[key]||(cell[key]={t:0,u:0,n:0,pt:0}); c.t+=r[4]; c.u+=r[5]; c.n++; c.pt+=r[9]; }
   function keep(k){ return dests.includes(k)?k:'其他 Other'; }
   const cols=[...dests,'其他 Other'];
@@ -370,20 +472,100 @@ function renderFlows(){
     if(met==='t') return fmtMt(c.t);
     if(met==='usd') return '$'+(c.u/1e6).toFixed(1)+'m';
     return c.pt>0?'$'+(c.u/c.pt).toFixed(1):'<span style="color:var(--mut3)">n/a</span>'; };
-  let h=`<thead><tr><th>月份 Month</th>`+cols.map(c=>`<th class="num">${esc(c)}</th>`).join('')
+  let h=`<thead><tr><th>${ {m:'月份 Month',q:'季度 Quarter',y:'年份 Year'}[S.gran] }</th>`+cols.map(c=>`<th class="num">${esc(c)}</th>`).join('')
     +`<th class="num">合计 Total</th></tr></thead><tbody>`;
   for(let i=ms.length-1;i>=0;i--){
     const m=ms[i]; let tt=0,tu=0;
     let tp=0;
     const tds=cols.map(c=>{ const x=cell[m+'|'+c]; if(x){tt+=x.t;tu+=x.u;tp+=x.pt;} return `<td class="num">${fmtCell(x)}</td>`; }).join('');
     const totc={t:tt,u:tu,pt:tp};
-    h+=`<tr><td class="nm">${m}${isPartial(m)?' <span class="pflag">partial</span>':''}</td>${tds}<td class="num"><b>${fmtCell(totc)}</b></td></tr>`;
+    h+=`<tr><td class="nm">${m}${bucketFlag(m)}</td>${tds}<td class="num"><b>${fmtCell(totc)}</b></td></tr>`;
   }
   document.getElementById('tblFlows').innerHTML=h+'</tbody>';
   document.getElementById('flowsFoot').innerHTML=
     `单位：Volume = Mt，Value = USD m，Unit price = USD/t（加权）。${M.incoterm[0][1]} of ${M.rows_used} cargoes are FOB; `+
     `the remainder mix CIF/CFR/DDP/EXW, so cross-destination price comparison is not on a fully consistent basis.`
-    + (M.last_partial?` ${LASTYM} is a partial month (to ${LASTDAY}).`:'');
+    + (M.last_partial?` ${LASTYM} is a partial month (to ${LASTDAY}).`:'')
+    + (S.gran!=='m'?` 标记 part-window 的桶被当前筛选区间截断，不是发运下滑。A bucket marked part-window is cut by the date filter, not a drop in shipments.`:'');
+  renderPivot();
+}
+
+/* ===================== MINER × DESTINATION PIVOT =====================
+   v3's one genuinely better tool: who ships where, in one grid. The month × destination
+   matrix above answers "when"; this answers "who". Destination columns are the top four
+   in the current window, so the grid follows the data instead of hard-coding China/Indonesia. */
+function pivotData(){
+  let rows=facts({skipP:true, skipCo:true});
+  /* a single period, v3-style: the picker narrows this table only, so the rest of the
+     platform keeps the window you set in the filter bar and stays comparable. */
+  if(S.pvp!=='all') rows=rows.filter(r=>bucketOf(r[0])===S.pvp);
+  const tops=byDim(rows,1,i=>pn(i)).slice(0,4).map(d=>d.k);
+  const kept=new Set(tops), cols=[...tops,'其他 Other'];
+  const m=new Map();
+  for(const r of rows){
+    const k=eName(r[2]); let d=m.get(k);
+    if(!d){ d={k,t:0,u:0,n:0,pt:0,c:{}}; for(const c of cols) d.c[c]={t:0,u:0,pt:0,px:0}; m.set(k,d); }
+    const x=d.c[kept.has(pn(r[1]))?pn(r[1]):'其他 Other'];
+    x.t+=r[4]; x.u+=r[5]; x.pt+=r[9];
+    d.t+=r[4]; d.u+=r[5]; d.n++; d.pt+=r[9];
+  }
+  const a=[...m.values()];
+  a.forEach(d=>{ d.px=d.pt>0?d.u/d.pt:0;
+    for(const c of cols){ const x=d.c[c]; x.px=x.pt>0?x.u/x.pt:0;
+      d['v_'+c]=x.t; d['u_'+c]=x.u; d['p_'+c]=x.px>0?x.px:null; } });
+  return {cols,rows:a};
+}
+/* the picker follows the granularity switch: on 季 Q it lists quarters, on 年 Y years */
+function pvList(){ return buckets().slice().reverse(); }   // newest first
+function pvStep(dir){                                       // dir > 0 = later
+  const bs=pvList();
+  if(!bs.length) return;
+  if(S.pvp==='all'){ S.pvp=bs[0]; return renderPivot(); }
+  let i=bs.indexOf(S.pvp);
+  if(i<0){ S.pvp='all'; return renderPivot(); }
+  i = dir>0 ? i-1 : i+1;
+  if(i<0 || i>=bs.length) return;
+  S.pvp=bs[i]; renderPivot();
+}
+function renderPivot(){
+  const bs=pvList();
+  /* the window or the granularity may have moved under a selected period */
+  if(S.pvp!=='all' && !bs.includes(S.pvp)) S.pvp='all';
+  const sel=document.getElementById('pvPeriod');
+  if(sel){
+    sel.innerHTML=`<option value="all">全区间 Whole window</option>`
+      + bs.map(b=>`<option value="${esc(b)}"${b===S.pvp?' selected':''}>${esc(b)}${bucketPartial(b)?' · partial':bucketClipped(b)?' · part-window':''}</option>`).join('');
+    const i=bs.indexOf(S.pvp);
+    document.getElementById('pvNext').disabled = (S.pvp!=='all' && i<=0);
+    document.getElementById('pvPrev').disabled = (S.pvp!=='all' && i>=bs.length-1);
+  }
+  const {cols,rows}=pivotData(), met=S.fmet;
+  const cell=x=>{ if(!x||!x.t) return '<span style="color:var(--mut3)">—</span>';
+    if(met==='t')   return fmtMt(x.t);
+    if(met==='usd') return '$'+(x.u/1e6).toFixed(1)+'m';
+    return x.pt>0 ? '$'+x.px.toFixed(1) : '<span style="color:var(--mut3)">n/a</span>'; };
+  const pfx = met==='t'?'v_' : met==='usd'?'u_' : 'p_';
+  const C=[{h:'矿商 Miner',k:'k',cls:'nm',f:d=>esc(d.k)}];
+  for(const c of cols) C.push({h:esc(c),k:pfx+c,num:1,f:d=>cell(d.c[c])});
+  C.push({h:'合计 Total',k:(met==='px'?'px':met==='usd'?'u':'t'),num:1,cls:'tot',
+          sv:(met==='px'?(d=>d.px>0?d.px:null):null),
+          f:d=>`<b>${cell({t:d.t,u:d.u,pt:d.pt,px:d.px})}</b>`});
+  C.push({h:'船次',k:'n',num:1,f:d=>d.n});
+  tbl('tblPivot', C, rows, {rank:1, sort:(met==='px'?'px':met==='usd'?'u':'t'),
+    rowAttr:d=>` style="cursor:pointer" data-m="${esc(d.k)}"`,
+    after:el=>el.querySelectorAll('[data-m]').forEach(n=>
+      n.addEventListener('click',()=>openMiner(n.dataset.m)))});
+  const T=rows.reduce((s,d)=>({t:s.t+d.t,u:s.u+d.u,n:s.n+d.n,pt:s.pt+d.pt}),{t:0,u:0,n:0,pt:0});
+  const px=T.pt>0?T.u/T.pt:0;
+  const plab = S.pvp==='all' ? `${YMS[S.m0]} – ${YMS[S.m1]}`
+             : `${S.pvp}${bucketPartial(S.pvp)?' · partial':bucketClipped(S.pvp)?' · part-window':''}`;
+  document.getElementById('pvTotal').innerHTML=
+    `<span class="ptot"><span class="lb">${esc(plab)}</span>`
+   +`<b>${fmtMt(T.t)}</b> Mt<span class="sep">·</span>$<b>${(T.u/1e6).toFixed(0)}</b>m`
+   +`<span class="sep">·</span>$<b>${px.toFixed(1)}</b>/t<span class="sep">·</span><b>${T.n}</b> cargoes</span>`;
+  document.getElementById('pvCount').innerHTML=
+    `<span class="cov">${rows.length} miner${rows.length===1?'':'s'} × ${cols.length} destinations`
+   +`${S.pvp==='all'?'':' · single period'}</span>`;
 }
 
 /* ===================== GRADE ===================== */
@@ -434,7 +616,7 @@ function renderGrade(){
 
   // scatter Ni vs price
   const pts=g.filter(r=>r[5]>0&&r[9]>0).map(r=>({x:r[7],y:r[5]/r[9],r:r[4],
-    n:EXP[r[2]]+' → '+pn(r[1])+' · '+YMS[r[0]], c:PRT[r[1]]==='IDN'?PAL[1]:PAL[0]}));
+    n:eName(r[2])+' → '+pn(r[1])+' · '+YMS[r[0]], c:PRT[r[1]]==='IDN'?PAL[1]:PAL[0]}));
   const sc=document.getElementById('chScatter');
   sc.innerHTML=scatterNi(pts,{w:560,h:300});
   bindTip(sc);
@@ -451,7 +633,7 @@ function renderGrade(){
     <span style="color:var(--mut)">Two unrelated miners show the same direction and price corroborates grade. The causal story is not verified here.</span>`;
 
   // who declares
-  const dec=byDim(g,2,i=>EXP[i]);
+  const dec=byDim(g,2,i=>eName(i));
   const ge=document.getElementById('chGradeConc');
   ge.innerHTML=hbars(dec,{top:8,w:520,left:180,
     tip:d=>`${fmtMt(d.t)} Mt declared · ${d.n} cargoes`});
@@ -510,7 +692,7 @@ function scatterNi(pts,opt={}){
 /* ===================== MINERS ===================== */
 function minerList(){
   const rows=facts({skipCo:true});
-  let a=byDim(rows,2,i=>EXP[i]);
+  let a=byDim(rows,2,i=>eName(i));
   if(S.shq){ const q=S.shq.toLowerCase(); a=a.filter(d=>d.k.toLowerCase().includes(q)); }
   const k=S.shsort;
   a.sort((x,y)=> k==='a'? x.k.localeCompare(y.k) : k==='px'? y.px-x.px : k==='n'? y.n-x.n : y.t-x.t);
@@ -534,10 +716,10 @@ function renderMiners(){
 function renderMinerDetail(){
   const box=document.getElementById('shDetail');
   if(!S.shsel){ box.innerHTML='<div class="card"><div class="empty">左侧选择一家矿商查看画像<br>Select a miner to open its profile</div></div>'; return; }
-  const nm=S.shsel, rows=facts({skipCo:true}).filter(r=>EXP[r[2]]===nm);
+  const nm=S.shsel, rows=facts({skipCo:true}).filter(r=>eName(r[2])===nm);
   if(!rows.length){ box.innerHTML='<div class="card"><div class="empty">No cargoes in the current filter window.</div></div>'; return; }
   const a=sum(rows), ms=monthsIn();
-  const dests=byDim(rows,1,i=>pn(i)), buyers=byDim(rows,3,i=>IMP[i]);
+  const dests=byDim(rows,1,i=>pn(i)), buyers=byDim(rows,3,i=>iName(i));
   const mt=new Array(ms.length).fill(0), mu=new Array(ms.length).fill(0), mp=new Array(ms.length).fill(0);
   for(const r of rows){ mt[r[0]-S.m0]+=r[4]; mu[r[0]-S.m0]+=r[5]; mp[r[0]-S.m0]+=r[9]; }
   const gr=rows.filter(r=>r[7]>0);
@@ -580,7 +762,7 @@ function openMiner(nm){ S.shsel=nm; go('miners'); }
 /* ===================== BUYERS ===================== */
 function renderBuyers(){
   const rows=facts({skipBu:true});
-  const a=byDim(rows,3,i=>IMP[i]), tot=a.reduce((s,d)=>s+d.t,0)||1;
+  const a=byDim(rows,3,i=>iName(i)), tot=a.reduce((s,d)=>s+d.t,0)||1;
   document.getElementById('buycov').innerHTML=`<span class="cov">${a.length} buyers in window</span>`;
   const be=document.getElementById('chBuyers');
   be.innerHTML=hbars(a,{top:15,w:560,left:200,click:1,clickV:d=>d.k});
@@ -595,18 +777,20 @@ function renderBuyers(){
    `前 3 大买家合计 <b>${pct(top3)}</b>，前 10 大 <b>${pct(top10)}</b>，共 ${a.length} 个买家实体。
     买家集中度远高于矿商端——这是菲律宾镍矿贸易的结构特征：卖方分散、买方（中资贸易商与印尼冶炼厂采购平台）高度集中。
     <span style="color:var(--mut)">Buy-side concentration runs well above sell-side: many miners, few buyers.</span>`;
-  document.getElementById('tblBuy').innerHTML=
-   `<thead><tr><th>#</th><th>买家 Buyer</th><th class="num">吨位 Volume</th><th class="num">份额</th>`
-   +`<th class="num">均价 $/t</th><th class="num">船次</th><th>主要来源 Top miners</th></tr></thead><tbody>`
-   + a.slice(0,80).map((d,i)=>{
-      const sup=byDim(rows.filter(r=>IMP[r[3]]===d.k),2,x=>EXP[x]).slice(0,2).map(x=>x.k).join(', ');
-      return `<tr style="cursor:pointer" data-b="${esc(d.k)}"><td>${i+1}</td><td class="nm">${esc(d.k)}</td>`
-      +`<td class="num">${fmtMt(d.t)} Mt</td><td class="num">${pct(d.t/tot)}</td>`
-      +`<td class="num">$${d.px.toFixed(1)}</td><td class="num">${d.n}</td>`
-      +`<td style="font-size:11.5px;color:var(--mut2)">${esc(sup)}</td></tr>`; }).join('')
-   + '</tbody>';
-  document.getElementById('tblBuy').querySelectorAll('[data-b]').forEach(n=>
-    n.addEventListener('click',()=>{ S.bu=n.dataset.b; syncControls(); renderAll(); }));
+  const supOf=new Map();
+  a.forEach(d=>{ d.sh=d.t/tot;
+    supOf.set(d.k, byDim(rows.filter(r=>iName(r[3])===d.k),2,x=>eName(x)).slice(0,2).map(x=>x.k).join(', ')); });
+  tbl('tblBuy',[
+    {h:'买家 Buyer',k:'k',cls:'nm',f:d=>esc(d.k)},
+    {h:'吨位 Volume',k:'t',num:1,f:d=>fmtMt(d.t)+' Mt'},
+    {h:'份额',k:'sh',num:1,f:d=>pct(d.sh)},
+    {h:'均价 $/t',k:'px',num:1,t:'priced tonnage only',sv:d=>d.px>0?d.px:null,f:d=>d.px>0?'$'+d.px.toFixed(1):'<span style="color:var(--mut3)">n/a</span>'},
+    {h:'船次',k:'n',num:1,f:d=>d.n},
+    {h:'主要来源 Top miners',k:'sup',cls:'sup',f:d=>esc(supOf.get(d.k)||'')},
+  ], a, {rank:1, sort:'t', limit:80,
+    rowAttr:d=>` style="cursor:pointer" data-b="${esc(d.k)}"`,
+    after:el=>el.querySelectorAll('[data-b]').forEach(n=>
+      n.addEventListener('click',()=>{ S.bu=n.dataset.b; syncControls(); renderAll(); }))});
 }
 
 /* ===================== BILATERAL ===================== */
@@ -614,7 +798,7 @@ function biRows(){
   const rows=facts();
   const m=new Map();
   for(const r of rows){ const k=r[2]+'|'+r[3];
-    let d=m.get(k); if(!d){ d={e:EXP[r[2]],b:IMP[r[3]],t:0,u:0,n:0,pt:0,p:{},f:r[0],l:r[0]}; m.set(k,d); }
+    let d=m.get(k); if(!d){ d={e:eName(r[2]),b:iName(r[3]),rel:(eGroupOf(r[2])&&eGroupOf(r[2])===iGroupOf(r[3]))?1:0,t:0,u:0,n:0,pt:0,p:{},f:r[0],l:r[0]}; m.set(k,d); }
     d.t+=r[4]; d.u+=r[5]; d.n++; d.pt+=r[9]; d.p[PRT[r[1]]]=(d.p[PRT[r[1]]]||0)+r[4];
     d.f=Math.min(d.f,r[0]); d.l=Math.max(d.l,r[0]); }
   const a=[...m.values()]; a.forEach(d=>{ d.px=d.pt>0?d.u/d.pt:0;
@@ -624,15 +808,19 @@ function biRows(){
 function renderBi(){
   const a=biRows(), tot=a.reduce((s,d)=>s+d.t,0)||1;
   document.getElementById('bicount').innerHTML=`<span class="cov">${a.length} active pairs</span>`;
-  document.getElementById('tblBi').innerHTML=
-   `<thead><tr><th>#</th><th>矿商 Miner</th><th>买家 Buyer</th><th>目的地</th><th class="num">吨位</th>`
-   +`<th class="num">份额</th><th class="num">$/t</th><th class="num">船次</th><th>首次</th><th>最近</th></tr></thead><tbody>`
-   + a.slice(0,250).map((d,i)=>`<tr><td>${i+1}</td><td class="nm">${esc(d.e)}</td><td class="nm">${esc(d.b)}</td>`
-     +`<td><span class="chip ${d.dest==='CHN'?'c-r':d.dest==='IDN'?'c-b':'c-m'}">${d.dest}</span></td>`
-     +`<td class="num">${fmtMt(d.t)} Mt</td><td class="num">${pct(d.t/tot)}</td>`
-     +`<td class="num">$${d.px.toFixed(1)}</td><td class="num">${d.n}</td>`
-     +`<td style="font-size:11.5px">${YMS[d.f]}</td><td style="font-size:11.5px">${YMS[d.l]}</td></tr>`).join('')
-   + '</tbody>';
+  a.forEach(d=>{ d.sh=d.t/tot; d.fm=YMS[d.f]; d.lm=YMS[d.l]; });
+  tbl('tblBi',[
+    {h:'矿商 Miner',k:'e',cls:'nm',f:d=>esc(d.e)},
+    {h:'买家 Buyer',k:'b',cls:'nm',f:d=>esc(d.b)},
+    {h:'目的地',k:'dest',f:d=>`<span class="chip ${d.dest==='CHN'?'c-r':d.dest==='IDN'?'c-b':'c-m'}">${d.dest}</span>`},
+    {h:'吨位',k:'t',num:1,f:d=>fmtMt(d.t)+' Mt'},
+    {h:'份额',k:'sh',num:1,f:d=>pct(d.sh)},
+    {h:'$/t',k:'px',num:1,t:'priced tonnage only',sv:d=>d.px>0?d.px:null,f:d=>d.px>0?'$'+d.px.toFixed(1):'<span style="color:var(--mut3)">n/a</span>'},
+    {h:'船次',k:'n',num:1,f:d=>d.n},
+    {h:'关联 Rel.',k:'rel',f:d=>d.rel?'<span class="chip c-t" title="miner and buyer map to the same parent group">关联方 related</span>':'<span style="color:var(--mut3)">–</span>'},
+    {h:'首次',k:'fm',cls:'sm',f:d=>d.fm},
+    {h:'最近',k:'lm',cls:'sm',f:d=>d.lm},
+  ], a, {rank:1, sort:'t', limit:250});
 }
 
 /* ===================== METHOD ===================== */
@@ -718,15 +906,26 @@ function renderMethod(){
 
 /* ===================== CSV ===================== */
 function dl(kind){
-  let rows=[],name='export.csv';
-  if(kind==='flows'){ name='ph_nickel_flows.csv'; rows=[['month','destination','tonnes','usd','usd_per_t','cargoes']];
+  let rows=[], name='export.csv';
+  if(kind==='flows'){ name='ph_nickel_flows.csv'; rows=[['period','destination','tonnes','usd','usd_per_t','cargoes']];
     const m=new Map();
-    for(const r of facts({skipP:true})){ const k=YMS[r[0]]+'|'+pn(r[1]);
+    for(const r of facts({skipP:true})){ const k=bucketOf(r[0])+'|'+pn(r[1]);
       const d=m.get(k)||{t:0,u:0,n:0,pt:0}; d.t+=r[4]; d.u+=r[5]; d.n++; d.pt+=r[9]; m.set(k,d); }
     [...m.entries()].sort().forEach(([k,d])=>{ const [mo,ds]=k.split('|');
       rows.push([mo,ds,d.t.toFixed(1),d.u.toFixed(0),d.pt>0?(d.u/d.pt).toFixed(2):'',d.n]); });
+  } else if(kind==='pivot'){ name='ph_nickel_miner_x_destination.csv';
+    const pv=pivotData(), head=['miner'];
+    for(const c of pv.cols) head.push(c+'_tonnes', c+'_usd', c+'_usd_per_t');
+    head.push('total_tonnes','total_usd','total_usd_per_t','cargoes');
+    rows=[head];
+    pv.rows.slice().sort((x,y)=>y.t-x.t).forEach(d=>{
+      const row=[d.k];
+      for(const c of pv.cols){ const x=d.c[c];
+        row.push(x.t.toFixed(1), x.u.toFixed(0), x.pt>0?x.px.toFixed(2):''); }
+      row.push(d.t.toFixed(1), d.u.toFixed(0), d.pt>0?d.px.toFixed(2):'', d.n);
+      rows.push(row); });
   } else if(kind==='buyers'){ name='ph_nickel_buyers.csv'; rows=[['buyer','tonnes','usd','usd_per_t','cargoes']];
-    byDim(facts({skipBu:true}),3,i=>IMP[i]).forEach(d=>rows.push([d.k,d.t.toFixed(1),d.usd.toFixed(0),d.px.toFixed(2),d.n]));
+    byDim(facts({skipBu:true}),3,i=>iName(i)).forEach(d=>rows.push([d.k,d.t.toFixed(1),d.usd.toFixed(0),d.px.toFixed(2),d.n]));
   } else { name='ph_nickel_bilateral.csv'; rows=[['miner','buyer','main_destination','tonnes','usd','usd_per_t','cargoes','first','last']];
     biRows().forEach(d=>rows.push([d.e,d.b,d.dest,d.t.toFixed(1),d.u.toFixed(0),d.px.toFixed(2),d.n,YMS[d.f],YMS[d.l]])); }
   const csv=rows.map(r=>r.map(v=>/[",\n]/.test(String(v))?'"'+String(v).replace(/"/g,'""')+'"':v).join(',')).join('\n');
@@ -743,11 +942,16 @@ function syncControls(){
   if(S.bu!=='all') chips.push(['bu','买家 '+S.bu]);
   if(S.band!=='all') chips.push(['band','品位 '+BANDS[+S.band]]);
   if(S.m0!==0||S.m1!==LASTM) chips.push(['m','区间 '+YMS[S.m0]+'–'+YMS[S.m1]]);
+  if(S.grp) chips.push(['grp','集团口径 Group view']);
   document.getElementById('activeChips').innerHTML=chips.map(c=>
     `<span class="fchip">${esc(c[1])}<button data-clr="${c[0]}">×</button></span>`).join('');
   document.getElementById('activeChips').querySelectorAll('[data-clr]').forEach(n=>
     n.addEventListener('click',()=>{ const k=n.dataset.clr;
-      if(k==='m'){S.m0=0;S.m1=LASTM;} else S[k]='all'; syncControls(); renderAll(); }));
+      if(k==='m'){S.m0=0;S.m1=LASTM;}
+      else if(k==='grp'){ S.grp=0; S.co='all'; S.bu='all';
+        document.querySelectorAll('[data-f="grp"]').forEach(b=>b.classList.toggle('on',b.dataset.v==='0')); }
+      else S[k]='all';
+      syncControls(); renderAll(); }));
   const nf=facts().length;
   document.getElementById('filtCount').textContent=`${nf.toLocaleString()} / ${M.rows_used.toLocaleString()} cargoes`;
   document.getElementById('fP').value=S.p;
@@ -777,11 +981,16 @@ function buildControls(){
     syncControls(); renderAll(); }));
   document.getElementById('fP').addEventListener('change',e=>{S.p=e.target.value;syncControls();renderAll();});
   document.getElementById('fBand').addEventListener('change',e=>{S.band=e.target.value;syncControls();renderAll();});
-  combo_ac('fCo','fCoList',()=>EXP,v=>{S.co=v;});
-  combo_ac('fBu','fBuList',()=>IMP,v=>{S.bu=v;});
+  combo_ac('fCo','fCoList',()=>nameList('e'),v=>{S.co=v;});
+  combo_ac('fBu','fBuList',()=>nameList('i'),v=>{S.bu=v;});
   document.getElementById('reset').addEventListener('click',()=>{
-    S.m0=0;S.m1=LASTM;S.p='all';S.co='all';S.bu='all';S.band='all';S.muted={};
+    S.m0=0;S.m1=LASTM;S.p='all';S.co='all';S.bu='all';S.band='all';S.muted={};S.grp=0;
+    document.querySelectorAll('[data-f="grp"]').forEach(b=>b.classList.toggle('on',b.dataset.v==='0'));
     document.getElementById('fYear').value='all'; syncControls(); renderAll(); });
+}
+function nameList(which){
+  const n = which==='e' ? EXP.map((_,i)=>eName(i)) : IMP.map((_,i)=>iName(i));
+  return [...new Set(n)].sort();
 }
 function combo_ac(inId,listId,getList,set){
   const inp=document.getElementById(inId), list=document.getElementById(listId);
@@ -832,7 +1041,8 @@ function wire(){
       const f=b.dataset.f, v=b.dataset.v;
       if(f==='arcs'){ S.arcs=S.arcs?0:1; b.classList.toggle('on',!!S.arcs);
         b.textContent='Flows '+(S.arcs?'✓':'✗'); drawMap(); return; }
-      S[f]= (f==='structMode'||f==='structDim'||f==='cmpMode'||f==='cmpDim'||f==='mapmode'||f==='fmet')?v:v;
+      if(f==='grp'){ S.grp = +v; S.co='all'; S.bu='all'; S.shsel=null; }
+      else S[f]=v;
       b.parentElement.querySelectorAll(`[data-f="${f}"]`).forEach(x=>x.classList.remove('on'));
       b.classList.add('on');
       if(f==='structDim'||f==='structMode') renderStruct(); else renderAll();
@@ -843,6 +1053,12 @@ function wire(){
     const fo=e.target.closest('[data-focus]'); if(fo){ focusOn(fo.dataset.focus); return; }
     const d=e.target.closest('[data-dl]'); if(d){ dl(d.dataset.dl); return; }
   });
+  const pvs=document.getElementById('pvPeriod');
+  if(pvs){
+    pvs.addEventListener('change',e=>{ S.pvp=e.target.value; renderPivot(); });
+    document.getElementById('pvPrev').addEventListener('click',()=>pvStep(-1));
+    document.getElementById('pvNext').addEventListener('click',()=>pvStep(1));
+  }
   document.getElementById('shq').addEventListener('input',e=>{S.shq=e.target.value;renderMiners();});
   document.getElementById('shsort').addEventListener('change',e=>{S.shsort=e.target.value;renderMiners();});
   document.getElementById('themeBtn').addEventListener('click',()=>{

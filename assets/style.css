@@ -296,3 +296,50 @@ body.unlocked #app{display:block}
 /* the brand label is longer than indocoal's; give the nav room before it wraps */
 @media(max-width:1340px){.gnav-bt{font-size:11.5px;letter-spacing:.10em}}
 @media(max-width:1180px){.gnav-bt{display:none}}
+
+/* caveats live in the footer as small print, not as blocks in the way of the analysis */
+.fnotes{margin-top:12px;padding-top:11px;border-top:1px solid var(--line);
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:9px 22px}
+.fnotes div{font-size:10.5px;line-height:1.65;color:var(--mut)}
+.fnotes b{color:var(--mut2);font-weight:700}
+.fnotes .w b{color:var(--red)}
+/* one-line banner at the top of the overview, replacing the old block */
+.tnote{font-size:11.5px;line-height:1.6;color:var(--mut2);background:var(--bg2);
+  border:1px solid var(--line2);border-left:3px solid var(--red);border-radius:0 7px 7px 0;
+  padding:8px 13px;margin-bottom:16px}
+.tnote b{color:var(--red);font-weight:700}
+.tnote a{color:var(--mut2);text-decoration:underline;cursor:pointer}
+/* compact inline caveat used in place of the old .note blocks */
+.mini{font-size:11px;line-height:1.6;color:var(--mut);margin-top:9px}
+.mini b{color:var(--mut2)}
+
+/* ---- sortable column headers (v3 merge) ---- */
+th.sk{cursor:pointer;position:relative;-webkit-user-select:none;user-select:none}
+th.sk:hover{color:var(--ink)}
+th.sk::after{content:'';opacity:.28;margin-left:5px;font-size:9px;content:'\2195'}
+th.sk.sa::after{content:'\25B2';opacity:1;color:var(--red);font-size:8px}
+th.sk.sd::after{content:'\25BC';opacity:1;color:var(--red);font-size:8px}
+th.nos,td.nos{width:30px;text-align:right;color:var(--mut3);font-variant-numeric:tabular-nums}
+td.sm{font-size:11.5px}
+td.sup{font-size:11.5px;color:var(--mut2);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- miner x destination pivot ---- */
+table.pv td.tot,table.pv th:nth-last-child(2){background:var(--red-s);font-variant-numeric:tabular-nums}
+table.pv tbody tr:hover td{background:var(--hov)}
+table.pv tbody tr:hover td.tot{background:var(--red-s)}
+.pvbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:0 0 10px}
+.pvbar .hint{font-size:11px;color:var(--mut3)}
+.ptot{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2);
+  background:var(--red-s);border:1px solid var(--line2);border-radius:8px;padding:6px 12px}
+.ptot .lb{color:var(--mut);font-size:11px;letter-spacing:.03em}
+.ptot b{color:var(--ink);font-weight:800}
+.ptot .sep{color:var(--mut3)}
+.pflag.clip{background:var(--bg2);color:var(--mut);border-color:var(--line2)}
+
+/* ---- pivot period picker ---- */
+.pvsel{display:inline-flex;align-items:stretch;gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.pvsel select{border:0;background:var(--bg);color:var(--ink2);font:inherit;font-size:12.5px;
+  padding:7px 10px;min-width:188px;cursor:pointer;border-left:1px solid var(--line);border-right:1px solid var(--line)}
+.pvsel .step{border:0;background:var(--bg);color:var(--mut);font-size:11px;padding:0 11px;cursor:pointer;line-height:1}
+.pvsel .step:hover:not(:disabled){background:var(--hov);color:var(--red)}
+.pvsel .step:disabled{color:var(--mut3);opacity:.4;cursor:default}
