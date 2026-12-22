@@ -4,3 +4,4 @@ push.command
 push.log
 *.bak
 v3-*.html
+sshkey.txt
